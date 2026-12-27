@@ -32,7 +32,7 @@ static uint32_t pad_state(SDL_GameController* gc) {
     return p;
 }
 
-int window_run(Amiga& m, CdAudio& cd, const char* title) {
+int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste) {
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
@@ -69,7 +69,9 @@ int window_run(Amiga& m, CdAudio& cd, const char* title) {
                 const bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
                 const bool alt_enter = e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT);
                 if (e.key.keysym.sym == SDLK_F11 || alt_enter) SDL_SetWindowFullscreen(win, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                else if (e.key.keysym.sym == SDLK_ESCAPE) { if (full) SDL_SetWindowFullscreen(win, 0); else open = false; }
+                else if (e.key.keysym.sym == SDLK_v && (e.key.keysym.mod & KMOD_CTRL) && paste) {
+                    if (char* s = SDL_GetClipboardText()) { paste(s); SDL_free(s); }
+                } else if (e.key.keysym.sym == SDLK_ESCAPE) { if (full) SDL_SetWindowFullscreen(win, 0); else open = false; }
             }
         }
         m.pad = pad_state(gc);
