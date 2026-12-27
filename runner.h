@@ -15,6 +15,7 @@ struct Game {
     virtual void verbose() {}
     virtual void paste(const std::string&) {}    // Ctrl+V in the window
     virtual bool ended() { return false; }       // the program is over
+    virtual bool saves() { return false; }       // it uses the console's memory: kept in nvram/ beside the program
 };
 
 int run_game(int argc, char** argv, const char* name, const std::function<std::unique_ptr<Game>(Amiga&, const Disc&)>& make);

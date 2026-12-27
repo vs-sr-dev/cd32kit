@@ -22,15 +22,15 @@ static uint32_t button(const std::string& s) {
 }
 
 static int usage(const char* name) {
-    fprintf(stderr, "%s DISC.cue [--verbose]    play, in a window\n"
+    fprintf(stderr, "%s DISC.cue [--nvram FILE] [--verbose]    play, in a window\n"
                     "%s DISC.cue --frames N [--snap N,N,...] [--every N] [--out DIR]\n"
-                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--verbose]\n"
+                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--nvram FILE] [--verbose]\n"
                     "buttons: red blue green yellow play rw ff up down left right lmb rmb, and mDX,DY\n", name, name);
     return 2;
 }
 
 int run_game(int argc, char** argv, const char* name, const std::function<std::unique_ptr<Game>(Amiga&, const Disc&)>& make) {
-    std::string cue, ram, wav, paste, out = ".";
+    std::string cue, ram, wav, paste, nvram, out = ".";
     uint64_t frames = 0, every = 0, paste_at = 0;
     std::set<uint64_t> snaps;
     std::vector<Press> presses;
@@ -43,6 +43,7 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         else if (a == "--every" && more) every = strtoull(argv[++i], nullptr, 10);
         else if (a == "--out" && more) out = argv[++i];
         else if (a == "--ram" && more) ram = argv[++i];
+        else if (a == "--nvram" && more) nvram = argv[++i];
         else if (a == "--paste" && more) {
             char* text = nullptr;
             paste_at = strtoull(argv[++i], &text, 10);
@@ -74,7 +75,30 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     const std::unique_ptr<Game> game = make(m, disc);
     if (verbose) game->verbose();
     if (!game->boot(err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
-    if (!frames) return window_run(m, game->cd(), name, [&](const std::string& s) { game->paste(s); }, [&] { return game->ended(); });
+    if (nvram.empty() && !frames && game->saves()) {
+        std::string file = name;
+        for (char& c : file) c = c == ' ' ? '-' : char(tolower(static_cast<unsigned char>(c)));
+        nvram = (std::filesystem::absolute(argv[0]).parent_path() / "nvram" / (file + ".nvr")).string();
+    }
+    if (!nvram.empty() && std::filesystem::exists(nvram) && !m.eeprom.load(nvram)) {
+        fprintf(stderr, "%s is not a CD32 memory (1024 bytes)\n", nvram.c_str());       // and would be overwritten
+        return 1;
+    }
+    // to disk once the game has left it alone for half a second
+    std::vector<uint8_t> written;
+    int quiet = 0;
+    bool told = false;
+    const auto keep = [&](bool now) {
+        if (nvram.empty() || !m.eeprom.dirty) return;
+        if (!now && (written != m.eeprom.mem || ++quiet < 25)) { if (written != m.eeprom.mem) quiet = 0; written = m.eeprom.mem; return; }
+        quiet = 0;
+        if (!m.eeprom.save_keeping(nvram) && !told) { told = true; fprintf(stderr, "cannot write %s\n", nvram.c_str()); }
+    };
+    if (!frames) {
+        const int code = window_run(m, game->cd(), name, [&](const std::string& s) { game->paste(s); }, [&] { keep(false); return game->ended(); });
+        keep(true);
+        return code;
+    }
     std::filesystem::create_directories(out);
     std::vector<int16_t> sound;
 
@@ -93,6 +117,7 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         m.mouse_left = held & MOUSE_LEFT;
         m.mouse_right = held & MOUSE_RIGHT;
         alive = m.run_frame();
+        keep(false);
         if (!wav.empty()) sound.insert(sound.end(), m.paula.out.begin(), m.paula.out.end());
         if (snaps.count(m.frame) || (every && m.frame % every == 0)) {
             std::vector<uint32_t> px(size_t(Amiga::VIEW_W) * Amiga::VIEW_H * 2);       // each line twice: square pixels
@@ -121,6 +146,7 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         fclose(f);
     }
     if (!ram.empty()) if (FILE* f = fopen(ram.c_str(), "wb")) { fwrite(m.ram.data(), 1, m.ram.size(), f); fclose(f); }
+    keep(true);
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("%llu frames, %llu instructions, %.1f s (%.0f frames/s); pc $%06X sr $%04X\n", (unsigned long long)m.frame,
            (unsigned long long)m.instructions, s, double(m.frame) / s, m.cpu.pc, m.cpu.sr);
