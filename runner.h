@@ -1,0 +1,20 @@
+// What every port's main does: open the disc, start the game, then a window, or without one, with --frames,
+// presses from the command line and pictures.
+#pragma once
+#include <functional>
+#include <memory>
+#include <string>
+#include "amiga.h"
+#include "cdaudio.h"
+#include "disc.h"
+
+struct Game {
+    virtual ~Game() = default;
+    virtual bool boot(std::string& err) = 0;
+    virtual CdAudio& cd() = 0;
+    virtual void verbose() {}
+    virtual void paste(const std::string&) {}    // Ctrl+V in the window
+    virtual bool ended() { return false; }       // the program is over
+};
+
+int run_game(int argc, char** argv, const char* name, const std::function<std::unique_ptr<Game>(Amiga&, const Disc&)>& make);

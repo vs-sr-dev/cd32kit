@@ -32,7 +32,7 @@ static uint32_t pad_state(SDL_GameController* gc) {
     return p;
 }
 
-int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste) {
+int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste, const std::function<bool()>& ended) {
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
@@ -58,7 +58,7 @@ int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<voi
     const double frame_s = double(Amiga::LINE_CCK) * Amiga::LINES / Paula::CLOCK, tick = double(SDL_GetPerformanceFrequency());
     double due = double(SDL_GetPerformanceCounter()) / tick;
     bool open = true, alive = true, started = false;
-    while (open && alive) {
+    while (open && alive && !(ended && ended())) {
         for (SDL_Event e; SDL_PollEvent(&e);) {
             if (e.type == SDL_QUIT) open = false;
             else if (e.type == SDL_CONTROLLERDEVICEADDED && !gc) gc = SDL_GameControllerOpen(e.cdevice.which);

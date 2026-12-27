@@ -123,7 +123,7 @@ void Amiga::irq() {
 
 uint16_t Amiga::custom_read(int r) {
     switch (r) {
-    case DMACONR: return uint16_t((dmacon & 0x7FF) | (blt_zero ? 0x2000 : 0));     // never busy
+    case DMACONR: return uint16_t((dmacon & 0x7FF) | (blt_zero ? 0x2000 : 0) | (blit_left ? 0x4000 : 0));
     case VPOSR: return uint16_t(0x8000 | 0x2300 | v >> 8);                         // a long frame; Alice, PAL
     case VHPOSR: return uint16_t(v << 8 | cck);
     case INTENAR: return intena;
@@ -173,7 +173,7 @@ void Amiga::custom_write(int r, uint16_t d) {
         switch (r & 6) {
         case 0: sprite_place(n); break;
         case 2: sprite_place(n); s.armed = false; break;
-        case 4: s.a = d; s.armed = true; break;
+        case 4: s.a = d; s.width = 16; s.armed = true; break;
         default: s.b = d; break;
         }
         return;
@@ -205,7 +205,7 @@ void Amiga::custom_write(int r, uint16_t d) {
     case BLTSIZE: blit(d & 63 ? d & 63 : 64, d >> 6 ? d >> 6 : 1024); break;
     case BLTSIZH: blit(d & 0x7FF ? d & 0x7FF : 2048, R(BLTSIZV) & 0x7FFF ? R(BLTSIZV) & 0x7FFF : 32768); break;
     case DIWSTRT: case DIWSTOP: R(DIWHIGH) = 0; break;       // DIWHIGH counts only if written after them
-    case FMODE: if (d) warn("FMODE " + hex(d, 4) + " is not implemented"); break;
+    case FMODE: if (d & 0xC000) warn("scan doubling is not implemented (FMODE " + hex(d, 4) + ")"); break;
     case BPLCON0:
         if (d & 0x40) warn("SuperHires is not implemented");
         break;
@@ -355,7 +355,12 @@ static uint16_t minterm(uint8_t f, uint16_t a, uint16_t b, uint16_t c) {
 void Amiga::blit(int width, int height) {
     if ((dmacon & (DMA_ON | DMA_BLT)) != (DMA_ON | DMA_BLT)) warn("a blit with the Blitter's DMA off is done at once");
     blt_zero = true;
-    if (R(BLTCON1) & 1) { blit_line(height); raise(INT_BLIT); return; }
+    if (blit_left) { blit_left = 0; raise(INT_BLIT); }
+    // It is done at once, but it takes its time to say so: two to four clocks a word, by the channels in use.
+    int channels = 0;
+    for (int b = 8; b < 12; b++) channels += R(BLTCON0) >> b & 1;
+    blit_left = R(BLTCON1) & 1 ? height * 4 : width * height * std::max(channels, 2);
+    if (R(BLTCON1) & 1) { blit_line(height); return; }
     const uint16_t c0 = R(BLTCON0), c1 = R(BLTCON1);
     const bool ua = c0 & 0x800, ub = c0 & 0x400, uc = c0 & 0x200, ud = c0 & 0x100;
     const bool desc = c1 & 2, fill = c1 & 0x18, fill_xor = c1 & 0x10;
@@ -401,7 +406,6 @@ void Amiga::blit(int width, int height) {
         if (uc) cp += uint32_t(mod(BLTCMOD));
         if (ud) dp += uint32_t(mod(BLTDMOD));
     }
-    raise(INT_BLIT);
 }
 
 void Amiga::blit_line(int height) {
@@ -444,13 +448,13 @@ void Amiga::blit_line(int height) {
 void Amiga::sprite_place(int n) {
     Sprite& s = sprite[n];
     const uint16_t pos = R(SPR0POS + n * 8), ctl = R(SPR0POS + n * 8 + 2);
-    s.x = (pos & 0xFF) << 1 | (ctl & 1);
+    s.x = (pos & 0xFF) << 2 | (ctl & 1) << 1 | (ctl >> 4 & 1);
     s.from = pos >> 8 | (ctl & 4) << 6;
     s.to = ctl >> 8 | (ctl & 2) << 7;
     s.attached = ctl & 0x80;
 }
 
-// the two words of each sprite for this line: its data, or its next position
+// the two data of each sprite for this line, one, two or four words each, or its next position
 void Amiga::sprite_dma() {
     if ((dmacon & (DMA_ON | DMA_SPR)) != (DMA_ON | DMA_SPR) || v < SPRITE_LINE) return;
     for (int n = 0; n < 8; n++) {
@@ -461,17 +465,29 @@ void Amiga::sprite_dma() {
         const bool place = v == SPRITE_LINE || (s.on && v == s.to);
         if (place) s.on = false;
         if (!place && !s.on) continue;
-        const uint16_t w0 = chip_r16(at), w1 = chip_r16(at + 2);
-        at += 4;
-        custom_write(place ? r : r + 6, place ? w0 : w1);
-        custom_write(place ? r + 2 : r + 4, place ? w1 : w0);
+        const int words = wide(2);
+        const uint32_t first = at & ~uint32_t(words * 2 - 1), second = first + uint32_t(words) * 2;
+        at += uint32_t(words) * 4;
+        if (place) {
+            custom_write(r, chip_r16(first));
+            custom_write(r + 2, chip_r16(second));
+            continue;
+        }
+        s.a = s.b = 0;
+        for (int w = 0; w < words; w++) {
+            s.a = s.a << 16 | chip_r16(first + uint32_t(w) * 2);
+            s.b = s.b << 16 | chip_r16(second + uint32_t(w) * 2);
+        }
+        s.width = words * 16;
+        s.armed = true;
     }
 }
 
 int Amiga::sprite_pixel(int x, int& pair) const {
+    const int half = (R(BPLCON3) & 0xC0) == 0x80 || (R(BPLCON3) & 0xC0) == 0xC0 ? 0 : 1;          // SPRES: its pixels are lores ones, or half
     const auto bits = [&](const Sprite& s) {
-        const int p = (x >> 1) - s.x - 1;
-        return s.armed && p >= 0 && p < 16 ? (s.a >> (15 - p) & 1) | (s.b >> (15 - p) & 1) << 1 : 0;
+        const int p = (x - s.x - 2) >> half;
+        return s.armed && p >= 0 && p < s.width ? int(s.a >> (s.width - 1 - p) & 1) | int(s.b >> (s.width - 1 - p) & 1) << 1 : 0;
     };
     for (pair = 0; pair < 4; pair++) {
         const Sprite &even = sprite[pair * 2], &odd = sprite[pair * 2 + 1];
@@ -500,21 +516,38 @@ void Amiga::line_start() {
     sprite_dma();
 }
 
-// The bitplane words of the 8 colour clocks from `at`: one for each plane, two in hires.  A unit at a time,
-// because a copper list may still be changing the registers when the line has begun.
+// The next bitplane words, from colour clock `at` on: 8 clocks for one word of each plane, or two in hires,
+// and more of both as FMODE widens them.  A unit at a time, because a copper list may still be changing the
+// registers when the line has begun.
 void Amiga::fetch(int at) {
     const int n = std::min(planes(), 8);
     const bool hires = R(BPLCON0) & 0x8000;
-    if (!fetch_words) fetch_x = hires ? at * 4 + 18 : at * 4 + 34;
+    const int f = wide(0), words = hires ? std::max(f, 2) : f;
+    if (!fetch_words) {
+        fetch_x = hires ? at * 4 + 18 : at * 4 + 34;
+        fetch_period = f * 16 * (hires ? 1 : 2);
+    }
+    fetch_at += hires ? words * 4 : words * 8;
     fetch_planes = n;
-    for (int w = 0; w < (hires ? 2 : 1) && fetch_words < 128; w++, fetch_words++)
-        for (int p = 0; p < 8; p++) {
-            uint32_t& from = ptr[(BPL1PT + p * 4) / 2];
-            plane[p][fetch_words] = p < n ? chip_r16(from) : 0;
-            if (p < n) from += 2;
-        }
+    const uint32_t block = uint32_t(f) * 2;                             // read at once, and aligned to its size
+    for (int p = 0; p < 8; p++) {
+        uint32_t& from = ptr[(BPL1PT + p * 4) / 2];
+        for (int w = 0; w < words && fetch_words + w < 128; w++)
+            plane[p][fetch_words + w] = p < n ? chip_r16(((from + uint32_t(w / f) * block) & ~(block - 1)) + uint32_t(w % f) * 2) : 0;
+        if (p < n) from += uint32_t(words) * 2;
+    }
+    fetch_words = std::min(fetch_words + words, 128);
     // the unit that reaches DDFSTOP is the last
-    if (at >= (R(DDFSTOP) & 0xFC)) fetch_last = true;
+    if (at >= std::min(R(DDFSTOP) & 0xFC, 0xD8)) fetch_last = true;
+}
+
+// after a line's last words, the way to the next line's
+void Amiga::fetch_end() {
+    fetch_at = -1;
+    fetch_last = false;
+    fetch_done = true;
+    for (int p = 0; p < fetch_planes; p++)
+        ptr[(BPL1PT + p * 4) / 2] += uint32_t(int16_t(R(p & 1 ? BPL2MOD : BPL1MOD) & 0xFFFE));
 }
 
 void Amiga::draw_to(int h) {
@@ -525,12 +558,8 @@ void Amiga::draw_to(int h) {
         }
         if (fetch_at >= 0 && drawn >= fetch_at) {
             if (fetch_last) {
-                fetch_at = -1;
-                fetch_last = false;
-                fetch_done = true;
-                for (int p = 0; p < fetch_planes; p++)
-                    ptr[(BPL1PT + p * 4) / 2] += uint32_t(int16_t(R(p & 1 ? BPL2MOD : BPL1MOD) & 0xFFFE));
-            } else { fetch(fetch_at); fetch_at += 8; }
+                fetch_end();
+            } else fetch(fetch_at);
         }
         int to = h;
         if (fetch_at >= 0) to = std::min(to, fetch_at);
@@ -547,19 +576,32 @@ void Amiga::draw(int from, int to) {
     const int right = ((R(DIWSTOP) & 0xFF) | (hi ? (hi & 0x2000) >> 5 : 0x100)) * 2;
     const bool hires = c0 & 0x8000, dual = c0 & 0x400, ham = (c0 & 0x800) && !dual;
     const bool ehb = fetch_planes == 6 && !ham && !dual && !hires && !(R(BPLCON2) & 0x200);
-    const int delay[2] = {(R(BPLCON1) & 15) * 2, (R(BPLCON1) >> 4 & 15) * 2};
+    int delay[2] = {(R(BPLCON1) & 15) * 2, (R(BPLCON1) >> 4 & 15) * 2};
+    if (fetch_period > (hires ? 16 : 32))                                // AGA: 64 and 32 lores pixels, and half a one
+        for (int i = 0; i < 2; i++) {
+            const int d = delay[i] | (R(BPLCON1) >> (9 + i * 4) & 1) | (R(BPLCON1) >> (10 + i * 4) & 3) * 32;
+            // wide words come out at the first pixel after their fetch that is `d` past a multiple of their
+            // width, counted from the standard left edge
+            delay[i] = ((258 + d - fetch_x) % fetch_period + fetch_period) % fetch_period;
+        }
     const uint8_t flip = uint8_t(R(BPLCON4) >> 8);
     const int per = hires ? 1 : 2, bits = fetch_words * 16;
     bool sprites = false;
     for (const Sprite& s : sprite) sprites |= s.armed;
     // two playfields: the odd planes and the even ones, whose colours start further on
     static constexpr int PF2_OFFSET[8] = {0, 2, 4, 8, 16, 32, 64, 128};
+    const bool border = (c0 & 1) && (R(BPLCON3) & 2);                    // sprites outside the window too
     const int pf2_at = PF2_OFFSET[R(BPLCON3) >> 10 & 7];
     const int behind[2] = {R(BPLCON2) & 7, R(BPLCON2) >> 3 & 7};         // the first sprite pair behind each
     uint32_t held = from * 4 > left ? (from ? out[from * 4 - 1] : 0) : colour[0];
     for (int x = from * 4; x < to * 4; x++) {
-        if (!diw_v || x < left || x >= right) { out[x] = held = colour[0]; continue; }
         int pair = 0;
+        if (!diw_v || x < left || x >= right) {
+            held = colour[0];
+            const int s = border && sprites ? sprite_pixel(x, pair) : -1;
+            out[x] = s >= 0 ? colour[s] : (c0 & 1) && (R(BPLCON3) & 0x20) ? 0 : held;
+            continue;
+        }
         const int spr = sprites ? sprite_pixel(x, pair) : -1;
         const bool front = spr >= 0 && pair < (R(BPLCON2) >> 3 & 7);
         int i = 0;
@@ -594,6 +636,7 @@ void Amiga::draw(int from, int to) {
 void Amiga::line_end() {
     copper(LINE_CCK);
     draw_to(LINE_CCK);
+    if (fetch_at >= 0) fetch_end();              // wide words may end in the next line's first clocks
     sound_to(LINE_CCK);
     heard = 0;
     cop_free = std::max(0, cop_free - LINE_CCK);
@@ -616,6 +659,7 @@ bool Amiga::run_frame() {
             instructions++;
             const int clocks = cpu_debt / CPU_PER_CCK;
             cck += clocks;
+            if (blit_left && (blit_left -= std::min(blit_left, clocks)) == 0) raise(INT_BLIT);
             if (irq_wait && (irq_wait -= std::min(irq_wait, clocks)) == 0) m68k_set_irq(cpu, irq_level);
             cpu_debt %= CPU_PER_CCK;
         }

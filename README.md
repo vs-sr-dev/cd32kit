@@ -7,21 +7,23 @@ of any game.
 | | |
 |---|---|
 | `m68k.*` | the 68000, from [mdkit](https://github.com/vs-sr-dev/mdkit) |
-| `amiga.*` | chip RAM, copper, Blitter, bitplanes, two playfields, sprites, CIAs, interrupts, the CD32 pad, a mouse; traps, to stand in for a routine at an address |
+| `amiga.*` | chip RAM, copper, Blitter, bitplanes and sprites with AGA's colours and wide fetches, two playfields, CIAs, interrupts, the CD32 pad, a mouse; traps, to stand in for a routine at an address |
 | `paula.*` | the four sound channels |
 | `eeprom.*` | the CD32's non-volatile memory, on its two wires |
 | `disc.*`, `cdaudio.*` | cue sheets, ISO 9660, audio tracks |
 | `cdio.*` | the CD-ROM driver that Dragonstone, Universe, Myth and Power Drive carry, replaced |
+| `amigaos.*` | for the games that keep the system: the functions they call, interrupt servers, files, `cd.device` |
 | `hunk.*` | AmigaDOS load files |
+| `runner.*` | a port's `main`: the window, or `--frames` for tests |
 | `window.*` | an SDL window: picture, pad, sound |
 | `png.*` | pictures, for tests |
 
 Used by [pc-universe](https://github.com/vs-sr-dev/pc-universe), where it was
-born, and pc-dragonstone.
+born, pc-dragonstone and pc-banshee.
 
-Missing: AmigaOS, FMODE other than 0, SuperHires, a sound channel modulating
-another, Akiko's chunky-to-planar, the 68020's own instructions, the time a blit
-or the CD takes. What a game asks of them is reported on stderr.
+Missing: most of AmigaOS, SuperHires, scan doubling, a sound channel modulating
+another, Akiko's chunky-to-planar, the 68020's own instructions, a second pad, the
+time the CD takes, and what the display and the Blitter take from the CPU. What a game asks of them is reported on stderr.
 
 `tests/paula.cpp` checks the sound by itself.
 

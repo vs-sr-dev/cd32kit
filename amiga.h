@@ -4,10 +4,10 @@
 // the CD drive is replaced at a trap (an address of its code, and a C++ function).
 //
 // Time is in colour clocks (CCK, 3.55 MHz): 227 a line, 313 lines a frame (PAL), four
-// CPU cycles each.  A blit is done at once.  Everything is deterministic: the same disc
+// CPU cycles each.  A blit takes its clocks, but does not slow the CPU.  Everything is deterministic: the same disc
 // and the same pad give the same frames.
 //
-// Not there yet: FMODE other than 0, the rest of Akiko.  What a game
+// Not there yet: SuperHires, FMODE's scan doubling, the rest of Akiko.  What a game
 // uses of them is reported once on stderr.
 #pragma once
 #include <cstdint>
@@ -62,7 +62,15 @@ struct Amiga {
     uint32_t long_at(uint32_t a) const { return uint32_t(chip_r16(a)) << 16 | chip_r16(a + 2); }
     std::string text(uint32_t a, size_t max = 64) const;     // a C string in RAM
     uint16_t written(int r) const { return reg[r / 2 & 255]; }     // a custom register as last written
+    uint16_t dma() const { return dmacon; }
+    uint16_t enabled() const { return intena; }
+    uint16_t pending() const { return intreq; }
     uint32_t pointer(int r) const { return ptr[r / 2 & 255]; }
+    // for what stands in for the system
+    void poke(int r, uint16_t d) { draw_to(cck); custom_write(r, d); }
+    uint16_t asked() const { return intena & 0x4000 ? uint16_t(intena & intreq & 0x3FFF) : 0; }     // interrupts, enabled and pending
+    uint8_t cia_peek(bool b, int r) { return cia_read(b, r); }
+    void cia_poke(bool b, int r, uint8_t d) { cia_write(b, r, d); }
     void warn(const std::string& what);                      // on stderr, once each
 
 private:
@@ -121,13 +129,15 @@ private:
     // ---- the Blitter ----
     uint16_t blt_b = 0, blt_bold = 0;            // BLTBDAT as shifted when written
     bool blt_zero = true;
+    int blit_left = 0;                           // colour clocks until it says it is done
     void blit(int width, int height);
     void blit_line(int height);
 
     // ---- the sprites ----
     struct Sprite {
-        uint16_t a = 0, b = 0;                   // the line's data
-        int x = 0, from = 0, to = 0;             // in lores pixels; the lines it spans
+        uint64_t a = 0, b = 0;                   // the line's data, `width` bits of each
+        int width = 16;
+        int x = 0, from = 0, to = 0;             // in hires pixels; the lines it spans
         bool attached = false, armed = false, on = false;
     } sprite[8];
     static constexpr int SPRITE_LINE = 25;       // the first line their DMA works on
@@ -140,12 +150,15 @@ private:
     int drawn = 0;                               // the line is drawn up to this colour clock
     int fetch_at = -1;                           // the colour clock of the next bitplane words, -1 for none
     bool fetch_last = false, fetch_done = false;
-    int fetch_words = 0, fetch_planes = 0, fetch_x = 0;
+    int fetch_words = 0, fetch_planes = 0, fetch_x = 0, fetch_period = 0;
     uint16_t plane[8][128] = {};
     void draw_to(int h);
     void draw(int from, int to);
     void fetch(int at);
+    void fetch_end();
     void line_start();
     void line_end();
+    // FMODE: how many words the bitplanes (at bit 0) and the sprites (at bit 2) read at a time
+    int wide(int bit) const { const int f = reg[0x1FC / 2] >> bit & 3; return f == 0 ? 1 : f == 3 ? 4 : 2; }
     int planes() const { return (reg[0x100 / 2] >> 12 & 7) | (reg[0x100 / 2] >> 4 & 1) << 3; }
 };
