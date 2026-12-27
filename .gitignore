@@ -1,0 +1,9 @@
+build/
+*.cue
+*.iso
+*.bin
+*.wav
+*.exe
+*.o
+*.png
+.claude/

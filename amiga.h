@@ -1,5 +1,5 @@
 // The machine under the game: a CD32 as a game that has taken it over sees it.
-// 2 MB of chip RAM, the 68000 core at 14 MHz, the copper, the Blitter, the bitplanes,
+// 2 MB of chip RAM, the 68000 core at 14 MHz, the copper, the Blitter, the bitplanes, Paula,
 // the two CIAs, the CD32 pad and a mouse.  No Kickstart: whatever a game asks of the ROM or of
 // the CD drive is replaced at a trap (an address of its code, and a C++ function).
 //
@@ -7,7 +7,7 @@
 // CPU cycles each.  A blit is done at once.  Everything is deterministic: the same disc
 // and the same pad give the same frames.
 //
-// Not there yet: Paula, dual playfield, FMODE other than 0, the rest of Akiko.  What a game
+// Not there yet: FMODE other than 0, the rest of Akiko.  What a game
 // uses of them is reported once on stderr.
 #pragma once
 #include <cstdint>
@@ -18,6 +18,7 @@
 #include <vector>
 #include "eeprom.h"
 #include "m68k.h"
+#include "paula.h"
 
 enum PadButton : uint32_t {
     PAD_PLAY = 1, PAD_RW = 2, PAD_FF = 4, PAD_GREEN = 8, PAD_YELLOW = 16, PAD_RED = 32, PAD_BLUE = 64,
@@ -44,11 +45,13 @@ struct Amiga {
     uint32_t pad = 0;                            // the pad in port 2: PadButton bits held
     uint8_t mouse_x = 0, mouse_y = 0;            // the mouse in port 1: its counters, which wrap
     bool mouse_left = false, mouse_right = false;
+    Paula paula;                                 // `paula.out`: the sound of the last frame
     Eeprom eeprom;                               // Akiko's $B80030
     uint64_t frame = 0;
     uint64_t instructions = 0;
 
     Amiga();
+    // a copy only keeps a state, to be assigned back: its CPU and its sound go on pointing at this one's RAM
     // the CPU reaching `pc` calls f first: true if it stood in for what is there (and moved the PC),
     // false to run it as it is
     void trap(uint32_t pc, std::function<bool(Amiga&)> f) { traps[pc] = std::move(f); }
@@ -58,6 +61,8 @@ struct Amiga {
 
     uint32_t long_at(uint32_t a) const { return uint32_t(chip_r16(a)) << 16 | chip_r16(a + 2); }
     std::string text(uint32_t a, size_t max = 64) const;     // a C string in RAM
+    uint16_t written(int r) const { return reg[r / 2 & 255]; }     // a custom register as last written
+    uint32_t pointer(int r) const { return ptr[r / 2 & 255]; }
     void warn(const std::string& what);                      // on stderr, once each
 
 private:
@@ -72,7 +77,10 @@ private:
     // ---- the custom chips ----
     uint16_t reg[256] = {};                      // as last written
     uint32_t ptr[256] = {};                      // the 32-bit pointers, by their high word's register
-    uint16_t dmacon = 0, intena = 0, intreq = 0;
+    uint16_t dmacon = 0, intena = 0, intreq = 0, adkcon = 0;
+    int heard = 0;                               // Paula has run up to this colour clock of the line
+    void sound_to(int h) { if (h > heard) { paula.run(h - heard); heard = h; } }
+    void sound_dma();
     uint32_t colour[256] = {};
     Cia ciaa, ciab;
     int e_clock = 0;
@@ -95,6 +103,10 @@ private:
     void cia_clock(int ticks);
     void cia_irq();
     void irq();
+    // The CPU hears of an interrupt a little after its bit is in INTREQ, and code that waits for the bit
+    // counts on seeing it before the handler clears it.
+    static constexpr int IRQ_DELAY = 4;          // colour clocks
+    int irq_level = 0, irq_wait = 0;
     void raise(uint16_t bits) { intreq |= bits; irq(); }
     void pad_lines();
 

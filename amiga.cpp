@@ -8,7 +8,7 @@ enum : int {
     BLTCON0 = 0x040, BLTCON1 = 0x042, BLTAFWM = 0x044, BLTALWM = 0x046, BLTCPT = 0x048, BLTBPT = 0x04C,
     BLTAPT = 0x050, BLTDPT = 0x054, BLTSIZE = 0x058, BLTCON0L = 0x05A, BLTSIZV = 0x05C, BLTSIZH = 0x05E,
     BLTCMOD = 0x060, BLTBMOD = 0x062, BLTAMOD = 0x064, BLTDMOD = 0x066, BLTCDAT = 0x070, BLTBDAT = 0x072,
-    BLTADAT = 0x074, COPCON = 0x02E, COP1LC = 0x080, COP2LC = 0x084, COPJMP1 = 0x088, COPJMP2 = 0x08A,
+    BLTADAT = 0x074, COPCON = 0x02E, ADKCON = 0x09E, AUD0LC = 0x0A0, COP1LC = 0x080, COP2LC = 0x084, COPJMP1 = 0x088, COPJMP2 = 0x08A,
     DIWSTRT = 0x08E, DIWSTOP = 0x090, DDFSTRT = 0x092, DDFSTOP = 0x094, DMACON = 0x096, INTENA = 0x09A,
     INTREQ = 0x09C, BPL1PT = 0x0E0, BPLCON0 = 0x100, BPLCON1 = 0x102, BPLCON2 = 0x104, BPLCON3 = 0x106,
     SPR0PT = 0x120, SPR0POS = 0x140, BPL1MOD = 0x108, BPL2MOD = 0x10A, BPLCON4 = 0x10C, COLOR00 = 0x180, DIWHIGH = 0x1E4, FMODE = 0x1FC
@@ -36,6 +36,8 @@ Amiga::Amiga() : ram(CHIP_SIZE + 16), fb(size_t(FB_W) * FB_H) {
     cpu.on_illegal = [](void* m, uint32_t pc, uint16_t op) {
         static_cast<Amiga*>(m)->warn("illegal opcode " + hex(op, 4) + " at " + hex(pc, 6));
     };
+    paula.fetch = [this](uint32_t a) { return chip_r16(a); };
+    paula.interrupt = [this](int n) { raise(uint16_t(0x80 << n)); };
     R(BPLCON4) = 0x0011;                         // the sprites' colours from 16 on
     line_start();
 }
@@ -112,7 +114,9 @@ void Amiga::irq() {
     int l = 0;
     if (intena & INT_ON)
         for (int b = 0; b < 14; b++) if (intena & intreq & (1 << b)) l = std::max<int>(l, level[b]);
-    m68k_set_irq(cpu, l);
+    if (l > irq_level) irq_wait = IRQ_DELAY;
+    irq_level = l;
+    if (l <= cpu.ipl || !irq_wait) m68k_set_irq(cpu, l);
 }
 
 // ---- the custom registers ----
@@ -142,7 +146,7 @@ uint16_t Amiga::custom_read(int r) {
         if (mouse_right) w &= uint16_t(~0x0400);
         return w;
     }
-    case ADKCONR: return 0;
+    case ADKCONR: return adkcon;
     default:
         warn("read of custom register " + hex(uint32_t(r), 3) + " by " + hex(cpu.ipc, 6));
         return 0;
@@ -181,7 +185,11 @@ void Amiga::custom_write(int r, uint16_t d) {
         return;
     }
     switch (r) {
-    case DMACON: setclr(dmacon, d & 0x87FF); break;
+    case DMACON: setclr(dmacon, d & 0x87FF); sound_dma(); break;
+    case ADKCON:
+        setclr(adkcon, d);
+        if (adkcon & 0xFF) warn("a sound channel modulating another is not implemented");
+        break;
     case INTENA: setclr(intena, d); irq(); break;
     case INTREQ: setclr(intreq, d); irq(); break;
     case POTGO: pad_lines(); break;
@@ -199,13 +207,17 @@ void Amiga::custom_write(int r, uint16_t d) {
     case DIWSTRT: case DIWSTOP: R(DIWHIGH) = 0; break;       // DIWHIGH counts only if written after them
     case FMODE: if (d) warn("FMODE " + hex(d, 4) + " is not implemented"); break;
     case BPLCON0:
-        if (d & 0x400) warn("dual playfield is not implemented");
         if (d & 0x40) warn("SuperHires is not implemented");
         break;
     default:
-        if (r >= 0x0A0 && r < 0x0E0 && d) warn("Paula is not implemented (" + hex(uint32_t(r), 3) + ")");
+        if (r >= AUD0LC && r < BPL1PT) { sound_to(cck); paula.write((r - AUD0LC) >> 4, r & 15, d); }
         break;
     }
+}
+
+void Amiga::sound_dma() {
+    sound_to(cck);
+    paula.dma(dmacon & DMA_ON ? dmacon & 15 : 0);
 }
 
 // ---- the CIAs and the pad ----
@@ -527,13 +539,17 @@ void Amiga::draw(int from, int to) {
     const uint16_t c0 = R(BPLCON0), hi = R(DIWHIGH);
     const int left = ((R(DIWSTRT) & 0xFF) | (hi ? (hi & 0x20) << 3 : 0)) * 2;
     const int right = ((R(DIWSTOP) & 0xFF) | (hi ? (hi & 0x2000) >> 5 : 0x100)) * 2;
-    const bool hires = c0 & 0x8000, ham = c0 & 0x800;
-    const bool ehb = fetch_planes == 6 && !ham && !hires && !(R(BPLCON2) & 0x200);
+    const bool hires = c0 & 0x8000, dual = c0 & 0x400, ham = (c0 & 0x800) && !dual;
+    const bool ehb = fetch_planes == 6 && !ham && !dual && !hires && !(R(BPLCON2) & 0x200);
     const int delay[2] = {(R(BPLCON1) & 15) * 2, (R(BPLCON1) >> 4 & 15) * 2};
     const uint8_t flip = uint8_t(R(BPLCON4) >> 8);
     const int per = hires ? 1 : 2, bits = fetch_words * 16;
     bool sprites = false;
     for (const Sprite& s : sprite) sprites |= s.armed;
+    // two playfields: the odd planes and the even ones, whose colours start further on
+    static constexpr int PF2_OFFSET[8] = {0, 2, 4, 8, 16, 32, 64, 128};
+    const int pf2_at = PF2_OFFSET[R(BPLCON3) >> 10 & 7];
+    const int behind[2] = {R(BPLCON2) & 7, R(BPLCON2) >> 3 & 7};         // the first sprite pair behind each
     uint32_t held = from * 4 > left ? (from ? out[from * 4 - 1] : 0) : colour[0];
     for (int x = from * 4; x < to * 4; x++) {
         if (!diw_v || x < left || x >= right) { out[x] = held = colour[0]; continue; }
@@ -545,6 +561,14 @@ void Amiga::draw(int from, int to) {
             const int s = x - fetch_x - delay[p & 1];
             const int px = s >= 0 ? s / per : -1;
             if (px >= 0 && px < bits) i |= (plane[p][px >> 4] >> (15 - (px & 15)) & 1) << p;
+        }
+        if (dual) {
+            int pf[2] = {};
+            for (int p = 0; p < fetch_planes; p++) pf[p & 1] |= (i >> p & 1) << (p >> 1);
+            const int first = R(BPLCON2) >> 6 & 1, shown = pf[first] ? first : pf[1 - first] ? 1 - first : -1;
+            const int c = shown < 0 ? 0 : shown ? pf[1] + pf2_at : pf[0];
+            out[x] = spr >= 0 && (shown < 0 || pair < behind[shown]) ? colour[spr] : colour[(c ^ flip) & 255];
+            continue;
         }
         if (ham && fetch_planes >= 5) {
             const bool h8 = fetch_planes == 8;
@@ -564,6 +588,8 @@ void Amiga::draw(int from, int to) {
 void Amiga::line_end() {
     copper(LINE_CCK);
     draw_to(LINE_CCK);
+    sound_to(LINE_CCK);
+    heard = 0;
     cop_free = std::max(0, cop_free - LINE_CCK);
     e_clock += LINE_CCK;
     cia_clock(e_clock / 5);
@@ -573,6 +599,7 @@ void Amiga::line_end() {
 }
 
 bool Amiga::run_frame() {
+    paula.out.clear();
     while (v < LINES) {
         while (cck < LINE_CCK) {
             copper(cck + 1);
@@ -581,7 +608,9 @@ bool Amiga::run_frame() {
             }
             cpu_debt += m68k_step(cpu);
             instructions++;
-            cck += cpu_debt / CPU_PER_CCK;
+            const int clocks = cpu_debt / CPU_PER_CCK;
+            cck += clocks;
+            if (irq_wait && (irq_wait -= std::min(irq_wait, clocks)) == 0) m68k_set_irq(cpu, irq_level);
             cpu_debt %= CPU_PER_CCK;
         }
         const int over = cck - LINE_CCK;
