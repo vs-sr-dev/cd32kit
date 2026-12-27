@@ -12,14 +12,15 @@ of any game.
 | `eeprom.*` | the CD32's non-volatile memory, on its two wires |
 | `disc.*`, `cdaudio.*` | cue sheets, ISO 9660, audio tracks |
 | `cdio.*` | the CD-ROM driver that Dragonstone, Universe, Myth and Power Drive carry, replaced |
-| `amigaos.*` | for the games that keep the system: the functions they call, interrupt servers, files, `cd.device` |
+| `amigaos.*` | for the games that keep the system: the functions they call, interrupt servers, tasks, memory, files, libraries from the disc, saves, `cd.device` |
+| `intuition.cpp` | ... and its screens, colours and sprites |
 | `hunk.*` | AmigaDOS load files |
 | `runner.*` | a port's `main`: the window, or `--frames` for tests |
 | `window.*` | an SDL window: picture, pad, sound |
 | `png.*` | pictures, for tests |
 
 Used by [pc-universe](https://github.com/vs-sr-dev/pc-universe), where it was
-born, pc-dragonstone and pc-banshee.
+born, pc-dragonstone, pc-banshee, pc-powerdrive and pc-liberation.
 
 Missing: most of AmigaOS, SuperHires, scan doubling, a sound channel modulating
 another, Akiko's chunky-to-planar, the 68020's own instructions, a second pad, the

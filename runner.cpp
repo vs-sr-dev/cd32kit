@@ -73,7 +73,7 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     if (!disc.open(cue, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     Amiga m;
     const std::unique_ptr<Game> game = make(m, disc);
-    if (verbose) game->verbose();
+    if (verbose) { setvbuf(stdout, nullptr, _IONBF, 0); game->verbose(); }
     if (!game->boot(err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     if (nvram.empty() && !frames && game->saves()) {
         std::string file = name;
