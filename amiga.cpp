@@ -494,43 +494,49 @@ void Amiga::line_start() {
     if (v == vstrt) diw_v = true;
     if (v == vstop) diw_v = false;
     drawn = 0;
-    fetched = stepped = false;
+    fetch_at = -1;
+    fetch_last = fetch_done = false;
     fetch_words = 0;
     sprite_dma();
 }
 
-// the line's bitplane words, all at DDFSTRT
-void Amiga::fetch() {
-    fetched = true;
-    const int n = planes();
-    if (!diw_v || !n || (dmacon & (DMA_ON | DMA_BPL)) != (DMA_ON | DMA_BPL)) return;
+// The bitplane words of the 8 colour clocks from `at`: one for each plane, two in hires.  A unit at a time,
+// because a copper list may still be changing the registers when the line has begun.
+void Amiga::fetch(int at) {
+    const int n = std::min(planes(), 8);
     const bool hires = R(BPLCON0) & 0x8000;
-    const int a = R(DDFSTRT) & 0xFC, b = R(DDFSTOP) & 0xFC;
-    if (b < a) return;
-    fetch_planes = std::min(n, 8);
-    fetch_words = hires ? (b - a + 7) / 8 * 2 + 2 : (b - a + 7) / 8 + 1;
-    fetch_x = hires ? a * 4 + 18 : a * 4 + 34;
-    for (int p = 0; p < fetch_planes; p++) {
-        uint32_t& at = ptr[(BPL1PT + p * 4) / 2];
-        for (int w = 0; w < fetch_words; w++, at += 2) plane[p][w] = chip_r16(at);
-    }
+    if (!fetch_words) fetch_x = hires ? at * 4 + 18 : at * 4 + 34;
+    fetch_planes = n;
+    for (int w = 0; w < (hires ? 2 : 1) && fetch_words < 128; w++, fetch_words++)
+        for (int p = 0; p < 8; p++) {
+            uint32_t& from = ptr[(BPL1PT + p * 4) / 2];
+            plane[p][fetch_words] = p < n ? chip_r16(from) : 0;
+            if (p < n) from += 2;
+        }
+    // the unit that reaches DDFSTOP is the last
+    if (at >= (R(DDFSTOP) & 0xFC)) fetch_last = true;
 }
 
 void Amiga::draw_to(int h) {
-    const int start = R(DDFSTRT) & 0xFC, stop = (R(DDFSTOP) & 0xFC) + 8;
     while (drawn < h) {
-        if (!fetched && drawn >= start) fetch();
-        if (fetched && !stepped && drawn >= stop) {
-            stepped = true;
-            if (fetch_words)
+        if (fetch_at < 0 && !fetch_done && drawn >= (R(DDFSTRT) & 0xFC)) {
+            if (diw_v && planes() && (dmacon & (DMA_ON | DMA_BPL)) == (DMA_ON | DMA_BPL) && (R(DDFSTOP) & 0xFC) >= (R(DDFSTRT) & 0xFC)) fetch_at = drawn;
+            else fetch_done = true;
+        }
+        if (fetch_at >= 0 && drawn >= fetch_at) {
+            if (fetch_last) {
+                fetch_at = -1;
+                fetch_last = false;
+                fetch_done = true;
                 for (int p = 0; p < fetch_planes; p++)
                     ptr[(BPL1PT + p * 4) / 2] += uint32_t(int16_t(R(p & 1 ? BPL2MOD : BPL1MOD) & 0xFFFE));
+            } else { fetch(fetch_at); fetch_at += 8; }
         }
         int to = h;
-        if (!fetched && start > drawn) to = std::min(to, start);
-        else if (!stepped && stop > drawn) to = std::min(to, stop);
-        draw(drawn, to);
-        drawn = to;
+        if (fetch_at >= 0) to = std::min(to, fetch_at);
+        else if (!fetch_done) to = std::min(to, std::max(drawn + 1, R(DDFSTRT) & 0xFC));
+        if (to > drawn) draw(drawn, to);
+        drawn = std::max(drawn, to);
     }
 }
 

@@ -138,12 +138,13 @@ private:
     // ---- the display ----
     bool diw_v = false;
     int drawn = 0;                               // the line is drawn up to this colour clock
-    bool fetched = false, stepped = false;
+    int fetch_at = -1;                           // the colour clock of the next bitplane words, -1 for none
+    bool fetch_last = false, fetch_done = false;
     int fetch_words = 0, fetch_planes = 0, fetch_x = 0;
     uint16_t plane[8][128] = {};
     void draw_to(int h);
     void draw(int from, int to);
-    void fetch();
+    void fetch(int at);
     void line_start();
     void line_end();
     int planes() const { return (reg[0x100 / 2] >> 12 & 7) | (reg[0x100 / 2] >> 4 & 1) << 3; }
