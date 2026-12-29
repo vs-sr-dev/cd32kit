@@ -15,6 +15,8 @@ struct Game {
     virtual void verbose() {}
     virtual void paste(const std::string&) {}    // Ctrl+V in the window
     virtual bool ended() { return false; }       // the program is over
+    virtual bool uses_mouse() { return false; }  // it can take the mouse, when `mouse` says so
+    bool mouse = false;
     virtual bool saves() { return false; }       // it uses the console's memory: kept in nvram/ beside the program
 };
 

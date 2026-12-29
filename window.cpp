@@ -1,8 +1,10 @@
 #define SDL_MAIN_HANDLED
 #include "window.h"
+#include "click.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 static uint32_t pad_state(SDL_GameController* gc) {
@@ -32,7 +34,7 @@ static uint32_t pad_state(SDL_GameController* gc) {
     return p;
 }
 
-int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste, const std::function<bool()>& ended) {
+int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste, const std::function<bool()>& ended, bool* mouse) {
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
@@ -58,6 +60,18 @@ int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<voi
     const double frame_s = double(Amiga::LINE_CCK) * Amiga::LINES / Paula::CLOCK, tick = double(SDL_GetPerformanceFrequency());
     double due = double(SDL_GetPerformanceCounter()) / tick;
     bool open = true, alive = true, started = false;
+    double mx = 0, my = 0;                       // of the mouse's way, what has not made a whole pixel yet
+    Click left, right;
+    const auto set_mouse = [&](bool on) {
+        if (!mouse) return;
+        left.clear();
+        right.clear();
+        *mouse = on && !SDL_SetRelativeMouseMode(SDL_TRUE);
+        if (!*mouse) SDL_SetRelativeMouseMode(SDL_FALSE);
+        SDL_GetRelativeMouseState(nullptr, nullptr);
+        SDL_SetWindowTitle(win, (std::string(title) + " (M: mouse " + (*mouse ? "off)" : "on)")).c_str());
+    };
+    set_mouse(mouse && *mouse);
     while (open && alive && !(ended && ended())) {
         for (SDL_Event e; SDL_PollEvent(&e);) {
             if (e.type == SDL_QUIT) open = false;
@@ -65,16 +79,38 @@ int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<voi
             else if (e.type == SDL_CONTROLLERDEVICEREMOVED && gc && e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc))) {
                 SDL_GameControllerClose(gc);
                 gc = nullptr;
+            } else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
+                if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT) continue;
+                Click& b = e.button.button == SDL_BUTTON_LEFT ? left : right;
+                if (e.type == SDL_MOUSEBUTTONUP) b.release(); else if (mouse && *mouse) b.press();
             } else if (e.type == SDL_KEYDOWN && !e.key.repeat) {
                 const bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP;
                 const bool alt_enter = e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT);
                 if (e.key.keysym.sym == SDLK_F11 || alt_enter) SDL_SetWindowFullscreen(win, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+                else if (e.key.keysym.sym == SDLK_m && mouse) set_mouse(!*mouse);
                 else if (e.key.keysym.sym == SDLK_v && (e.key.keysym.mod & KMOD_CTRL) && paste) {
                     if (char* s = SDL_GetClipboardText()) { paste(s); SDL_free(s); }
                 } else if (e.key.keysym.sym == SDLK_ESCAPE) { if (full) SDL_SetWindowFullscreen(win, 0); else open = false; }
             }
         }
         m.pad = pad_state(gc);
+        if (mouse) {
+            int rx = 0, ry = 0;
+            SDL_GetRelativeMouseState(&rx, &ry);
+            if (*mouse) {
+                float sx = 1, sy = 1;
+                SDL_RenderGetScale(ren, &sx, &sy);                   // a pixel of the game is two of the picture's
+                mx += rx / (sx * 2.0);
+                my += ry / (sy * 2.0);
+                const int px = std::clamp(int(mx), -100, 100), py = std::clamp(int(my), -100, 100);     // the counters are bytes
+                m.mouse_x = uint8_t(m.mouse_x + px);
+                m.mouse_y = uint8_t(m.mouse_y + py);
+                mx -= px;
+                my -= py;
+            }
+            m.mouse_left = left.frame() && *mouse;
+            m.mouse_right = right.frame() && *mouse;
+        }
         alive = m.run_frame();
         if (audio) {
             // the frame's sound over the CD's; if the queue has grown, the window has stalled: leave one out

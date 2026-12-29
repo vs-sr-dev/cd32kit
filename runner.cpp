@@ -22,9 +22,9 @@ static uint32_t button(const std::string& s) {
 }
 
 static int usage(const char* name) {
-    fprintf(stderr, "%s DISC.cue [--nvram FILE] [--verbose]    play, in a window\n"
+    fprintf(stderr, "%s DISC.cue [--mouse] [--nvram FILE] [--verbose]    play, in a window\n"
                     "%s DISC.cue --frames N [--snap N,N,...] [--every N] [--out DIR]\n"
-                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--nvram FILE] [--verbose]\n"
+                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--mouse] [--nvram FILE] [--verbose]\n"
                     "buttons: red blue green yellow play rw ff up down left right lmb rmb, and mDX,DY\n", name, name);
     return 2;
 }
@@ -34,11 +34,12 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     uint64_t frames = 0, every = 0, paste_at = 0;
     std::set<uint64_t> snaps;
     std::vector<Press> presses;
-    bool verbose = false;
+    bool verbose = false, mouse = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         const bool more = i + 1 < argc;
         if (a == "--verbose") verbose = true;
+        else if (a == "--mouse") mouse = true;
         else if (a == "--frames" && more) frames = strtoull(argv[++i], nullptr, 10);
         else if (a == "--every" && more) every = strtoull(argv[++i], nullptr, 10);
         else if (a == "--out" && more) out = argv[++i];
@@ -73,6 +74,8 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     if (!disc.open(cue, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     Amiga m;
     const std::unique_ptr<Game> game = make(m, disc);
+    if (mouse && !game->uses_mouse()) fprintf(stderr, "%s has no use for the mouse\n", name);
+    game->mouse = mouse && game->uses_mouse();
     if (verbose) { setvbuf(stdout, nullptr, _IONBF, 0); game->verbose(); }
     if (!game->boot(err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     if (nvram.empty() && !frames && game->saves()) {
@@ -95,7 +98,8 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         if (!m.eeprom.save_keeping(nvram) && !told) { told = true; fprintf(stderr, "cannot write %s\n", nvram.c_str()); }
     };
     if (!frames) {
-        const int code = window_run(m, game->cd(), name, [&](const std::string& s) { game->paste(s); }, [&] { keep(false); return game->ended(); });
+        const int code = window_run(m, game->cd(), name, [&](const std::string& s) { game->paste(s); }, [&] { keep(false); return game->ended(); },
+                                    game->uses_mouse() ? &game->mouse : nullptr);
         keep(true);
         return code;
     }

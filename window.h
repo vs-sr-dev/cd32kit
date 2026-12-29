@@ -6,5 +6,6 @@
 #include "cdaudio.h"
 
 // Until it is closed or `ended`; the program's exit code.  `paste` gets the clipboard's text on Ctrl+V.
+// `mouse`: whether the mouse is the console's, for a game that has a use for it; M changes it.
 int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste = {},
-               const std::function<bool()>& ended = {});
+               const std::function<bool()>& ended = {}, bool* mouse = nullptr);

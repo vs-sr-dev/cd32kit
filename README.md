@@ -16,7 +16,7 @@ of any game.
 | `intuition.cpp` | ... and its screens, colours and sprites |
 | `hunk.*` | AmigaDOS load files |
 | `runner.*` | a port's `main`: the window, or `--frames` for tests |
-| `window.*` | an SDL window: picture, pad, sound |
+| `window.*` | an SDL window: picture, pad, sound, and the mouse for a port that takes it |
 | `png.*` | pictures, for tests |
 
 Used by [pc-universe](https://github.com/vs-sr-dev/pc-universe), where it was
