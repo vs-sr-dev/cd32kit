@@ -8,6 +8,12 @@ enum { VERTB = 5, SOFT = 2, PORTS = 3, EXTER = 13 };
 static constexpr int INTENA = 0x09A, INTREQ = 0x09C, DMACON = 0x096;
 static constexpr uint32_t TABLE = 0x400, DATA = 0x300;       // each library: its jumps below the base, its fields above
 
+static std::string hex(uint32_t v) {
+    char s[12];
+    snprintf(s, sizeof s, "%06X", v);
+    return s;
+}
+
 uint32_t AmigaOs::add_library(const std::string& name) {
     const uint32_t base = next_library + TABLE;
     next_library = base + DATA;
@@ -26,7 +32,7 @@ uint32_t AmigaOs::add_library(const std::string& name) {
                 printf("[frame %llu] %06X %s %s d0 %X d1 %X a0 %06X a1 %06X\n", (unsigned long long)m.frame, m.long_at(m.cpu.a[7]), l.name.c_str(),
                        c == l.calls.end() ? std::to_string(-offset).c_str() : c->second.first.c_str(), m.cpu.d[0], m.cpu.d[1], m.cpu.a[0], m.cpu.a[1]);
             if (c == l.calls.end()) {
-                m.warn(l.name + " -" + std::to_string(offset) + " is not implemented (from " + std::to_string(m.long_at(m.cpu.a[7])) + ")");
+                m.warn(l.name + " -" + std::to_string(offset) + " is not implemented (from $" + hex(m.long_at(m.cpu.a[7])) + ")");
                 m.cpu.d[0] = 0;
             } else if (!c->second.second()) {
                 if (m.cpu.pc != at) return true;             // it has gone elsewhere
@@ -251,6 +257,33 @@ void AmigaOs::exec_calls() {
     nothing(e, {{132, "Forbid"}, {138, "Permit"}, {360, "RemPort"}, {390, "FindPort"},
                 {414, "CloseLibrary"}, {450, "CloseDevice"}, {636, "CacheClearU"}, {642, "CacheClearE"}});
     ports();
+    add(e, 30, "Supervisor", [this, &c] {        // the routine at a5, which ends with an RTE
+        const uint32_t back = m.long_at(c.a[7]);
+        const uint16_t sr = c.sr;
+        c.a[7] += 4;
+        m68k_set_sr(c, uint16_t(sr | SR_S));
+        push(back);
+        c.a[7] -= 2;
+        put16(c.a[7], sr);
+        c.pc = c.a[5];
+        return false;
+    });
+    add(e, 150, "SuperState", [this, &c] {       // on the caller's stack; the system's comes back in d0
+        m.ret();
+        const uint32_t stack = c.a[7];
+        m68k_set_sr(c, uint16_t(c.sr | SR_S));
+        d0() = c.a[7];
+        c.a[7] = stack;
+        return false;
+    });
+    add(e, 156, "UserState", [this, &c] {
+        m.ret();
+        const uint32_t stack = c.a[7];
+        c.a[7] = d0();
+        m68k_set_sr(c, uint16_t(c.sr & ~SR_S));
+        c.a[7] = stack;
+        return false;
+    });
     add(e, 120, "Disable", [this] { disabled++; m.poke(INTENA, 0x4000); return true; });
     add(e, 126, "Enable", [this] { if (--disabled <= 0) { disabled = 0; m.poke(INTENA, 0xC000); } return true; });
     add(e, 162, "SetIntVector", [this, &c] {
@@ -676,6 +709,9 @@ void AmigaOs::dos_calls(uint32_t base) {
         d0() = next_file++;
         return true;
     });
+    // the list of drives, for the programs that look for a floppy: there are none
+    add(base, 654, "LockDosList", [this, base] { d0() = base; return true; });
+    nothing(base, {{660, "UnLockDosList"}, {684, "FindDosEntry"}, {690, "NextDosEntry"}});
     add(base, 90, "UnLock", [this, &c] { files.erase(c.d[1]); return true; });
     add(base, 102, "Examine", [this, &c] {
         const auto f = files.find(c.d[1]);
@@ -822,7 +858,45 @@ void AmigaOs::other_calls() {
         if (d0()) { put32(d0(), all / 10); put32(d0() + 4, all > used ? (all - used) / 10 : 0); }
         return true;
     });
-    nothing(nv, {{60, "GetNVList"}, {66, "SetNVProtection"}});
+    // The items of one program or, with no name, everything there is, each program's name before its items. The
+    // list and what it points to are one piece of memory, freed with FreeNVData.
+    add(nv, 60, "GetNVList", [this, &c] {
+        struct Entry { std::string name; uint32_t size, flags; };
+        std::vector<Entry> all;
+        const std::string mine = c.a[0] ? m.text(c.a[0]) : "";
+        std::string program;
+        for (const auto& k : memory()) {
+            const size_t cut = k.first.find('/');
+            const std::string owner = k.first.substr(0, cut);
+            if (c.a[0] && owner != mine) continue;
+            if (!c.a[0] && owner != program) all.push_back({program = owner, 0, 0x80000000});
+            all.push_back({k.first.substr(cut + 1), uint32_t(k.second.size() / 10), 0});
+        }
+        uint32_t room = 12;
+        for (const Entry& e : all) room += 20 + uint32_t(e.name.size()) + 1;
+        const uint32_t list = d0() = allocate(room);
+        if (!list) return true;
+        put32(list, list + 4);
+        put32(list + 4, 0);
+        put32(list + 8, list);
+        uint32_t node = list + 12, name = node + 20 * uint32_t(all.size());
+        for (const Entry& e : all) {
+            std::copy(e.name.begin(), e.name.end(), m.ram.begin() + name);
+            m.ram[name + e.name.size()] = 0;
+            put32(node + 8, name);
+            put32(node + 12, e.size);
+            put32(node + 16, e.flags);
+            add_tail(list, node);
+            node += 20;
+            name += uint32_t(e.name.size()) + 1;
+        }
+        return true;
+    });
+    add(nv, 66, "SetNVProtection", [this, &c, item] {        // nothing here is protected: only taking it away works
+        if (c.d[2] & 1) m.warn("an item protected from deletion is not implemented");
+        d0() = memory().count(item()) ? 1 : 0;
+        return true;
+    });
     add(low, 30, "ReadJoyPort", [this, &c] {
         if (c.d[0] != 1) { d0() = 0; return true; }          // nothing in the other port
         static const std::pair<uint32_t, int> bits[] = {

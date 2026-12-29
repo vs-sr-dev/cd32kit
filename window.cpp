@@ -34,14 +34,14 @@ static uint32_t pad_state(SDL_GameController* gc) {
     return p;
 }
 
-int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<void(const std::string&)>& paste, const std::function<bool()>& ended, bool* mouse) {
+int window_run(Amiga& m, const std::function<CdAudio&()>& cd, const char* title, const std::function<void(const std::string&)>& paste, const std::function<bool()>& ended, bool* mouse, const Amiga::View& view) {
     SDL_SetMainReady();
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    const int w = Amiga::VIEW_W, h = Amiga::VIEW_H * 2;
+    const int w = view.w, h = view.h * 2;
     SDL_Window* win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w * 3 / 2, h * 3 / 2, SDL_WINDOW_RESIZABLE);
     SDL_Renderer* ren = win ? SDL_CreateRenderer(win, -1, 0) : nullptr;
-    SDL_Texture* tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, w, Amiga::VIEW_H) : nullptr;
+    SDL_Texture* tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, w, view.h) : nullptr;
     if (!tex) { fprintf(stderr, "%s\n", SDL_GetError()); SDL_Quit(); return 1; }
     SDL_RenderSetLogicalSize(ren, w, h);
 
@@ -115,12 +115,12 @@ int window_run(Amiga& m, CdAudio& cd, const char* title, const std::function<voi
         if (audio) {
             // the frame's sound over the CD's; if the queue has grown, the window has stalled: leave one out
             mix.resize(m.paula.out.size());
-            cd.read(mix.data(), mix.size() / 2);
+            cd().read(mix.data(), mix.size() / 2);
             for (size_t i = 0; i < mix.size(); i++) mix[i] = int16_t(std::clamp(mix[i] + m.paula.out[i], -32768, 32767));
             if (SDL_GetQueuedAudioSize(audio) < FULL) SDL_QueueAudio(audio, mix.data(), uint32_t(mix.size() * 2));
             if (!started && SDL_GetQueuedAudioSize(audio) >= A_FRAME * 2) { started = true; SDL_PauseAudioDevice(audio, 0); }
         }
-        SDL_UpdateTexture(tex, nullptr, &m.fb[size_t(Amiga::VIEW_Y) * Amiga::FB_W + Amiga::VIEW_X], Amiga::FB_W * int(sizeof(uint32_t)));
+        SDL_UpdateTexture(tex, nullptr, &m.fb[size_t(view.y) * Amiga::FB_W + size_t(view.x)], Amiga::FB_W * int(sizeof(uint32_t)));
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, nullptr, nullptr);

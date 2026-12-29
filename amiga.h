@@ -38,6 +38,7 @@ struct Amiga {
     static constexpr int FB_W = LINE_CCK * 4, FB_H = LINES;
     // the part of it a television shows
     static constexpr int VIEW_X = 224, VIEW_Y = 28, VIEW_W = 736, VIEW_H = 284;
+    struct View { int x = VIEW_X, y = VIEW_Y, w = VIEW_W, h = VIEW_H; };       // or less, if a game says so
 
     M68K cpu;
     std::vector<uint8_t> ram;
@@ -49,6 +50,7 @@ struct Amiga {
     Eeprom eeprom;                               // Akiko's $B80030
     uint64_t frame = 0;
     uint64_t instructions = 0;
+    bool reset = false;                          // the CPU has pulsed RESET and waits for whoever can start all again
 
     Amiga();
     // a copy only keeps a state, to be assigned back: its CPU and its sound go on pointing at this one's RAM

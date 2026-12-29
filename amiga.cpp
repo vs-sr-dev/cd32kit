@@ -677,5 +677,5 @@ bool Amiga::run_frame() {
     cop_free = 0;
     raise(INT_VERTB);
     frame++;
-    return !cpu.halted;
+    return !cpu.halted || reset;
 }

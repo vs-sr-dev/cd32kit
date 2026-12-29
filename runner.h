@@ -17,6 +17,7 @@ struct Game {
     virtual bool ended() { return false; }       // the program is over
     virtual bool uses_mouse() { return false; }  // it can take the mouse, when `mouse` says so
     bool mouse = false;
+    virtual Amiga::View view() const { return {}; }          // the part of the picture to show
     virtual bool saves() { return false; }       // it uses the console's memory: kept in nvram/ beside the program
 };
 

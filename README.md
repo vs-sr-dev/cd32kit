@@ -20,6 +20,7 @@ passwords) is in that game's port, which takes the kit as a submodule.
 | [pc-powerdrive](https://github.com/vs-sr-dev/pc-powerdrive) | Power Drive (U.S. Gold, 1994/1995) | the CD-ROM driver's other commands |
 | [pc-liberation](https://github.com/vs-sr-dev/pc-liberation) | Liberation: Captive II (Mindscape, 1994) | an AmigaOS to live in: tasks, memory, screens, programs and libraries from the disc, `nonvolatile.library` |
 | [pc-darkseed](https://github.com/vs-sr-dev/pc-darkseed) | Dark Seed (Cyberdreams, 1994) | `audio.device` with its queues, software interrupts, the mouse in the window |
+| [pc-thesperislegacy](https://github.com/vs-sr-dev/pc-thesperislegacy) | The Speris Legacy (Binary Emotions / Team 17, 1995/1996) | the list of the saves, calls into supervisor mode, a program that resets the console |
 
 ## What is in it
 

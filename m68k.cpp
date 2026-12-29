@@ -454,6 +454,14 @@ static void op_stop(M68K& c) {
     c.cyc -= 4;                 // the 68000 stops with the immediate already in its prefetch
 }
 
+// MOVEC, for programs that see a 68020 and look for its vectors: they are at 0, and nothing else is kept.
+static void op_movec(M68K& c) {
+    if (!c.odd_data) { op_illegal(c); return; }
+    if (!privileged(c)) return;
+    const uint16_t ext = fetch(c);
+    uint32_t& r = ext & 0x8000 ? c.a[(ext >> 12) & 7] : c.d[(ext >> 12) & 7];
+    if (!(c.ir & 1)) r = 0;
+}
 static void op_rte(M68K& c) {
     if (!privileged(c)) return;
     const uint16_t sr = uint16_t(pop16(c));
@@ -882,6 +890,7 @@ static void build() {
                 else if (op == 0x4E72) table[op] = op_stop;
                 else if (op == 0x4E73) table[op] = op_rte;
                 else if (op == 0x4E75) table[op] = op_rts;
+                else if (op == 0x4E7A || op == 0x4E7B) table[op] = op_movec;
                 else if (op == 0x4E76) table[op] = op_trapv;
                 else if (op == 0x4E77) table[op] = op_rtr;
                 else if (sz >= 2) set(op, op_jsr_jmp, A_CTRL);

@@ -24,7 +24,7 @@ static uint32_t button(const std::string& s) {
 static int usage(const char* name) {
     fprintf(stderr, "%s DISC.cue [--mouse] [--nvram FILE] [--verbose]    play, in a window\n"
                     "%s DISC.cue --frames N [--snap N,N,...] [--every N] [--out DIR]\n"
-                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--mouse] [--nvram FILE] [--verbose]\n"
+                    "    [--press FRAME+COUNT:BUTTON;...] [--ram FILE] [--wav FILE] [--paste FRAME:TEXT] [--poke FRAME:ADDRESS=LONG] [--mouse] [--nvram FILE] [--verbose]\n"
                     "buttons: red blue green yellow play rw ff up down left right lmb rmb, and mDX,DY\n", name, name);
     return 2;
 }
@@ -34,6 +34,8 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     uint64_t frames = 0, every = 0, paste_at = 0;
     std::set<uint64_t> snaps;
     std::vector<Press> presses;
+    struct Poke { uint64_t frame; uint32_t at, value; };
+    std::vector<Poke> pokes;                     // long words to put in RAM, to see what is far into a game
     bool verbose = false, mouse = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -50,6 +52,11 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
             paste_at = strtoull(argv[++i], &text, 10);
             if (*text != ':') return usage(name);
             paste = text + 1;
+        } else if (a == "--poke" && more) {
+            unsigned long long at = 0;
+            unsigned address = 0, value = 0;
+            if (sscanf(argv[++i], "%llu:%x=%x", &at, &address, &value) != 3) return usage(name);
+            pokes.push_back({at, address & (Amiga::CHIP_SIZE - 2), value});
         } else if (a == "--wav" && more) wav = argv[++i];
         else if (a == "--snap" && more) {
             std::stringstream s(argv[++i]);
@@ -73,9 +80,11 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
     std::string err;
     if (!disc.open(cue, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     Amiga m;
-    const std::unique_ptr<Game> game = make(m, disc);
+    m.cpu.on_reset = [](void* p) { auto& a = *static_cast<Amiga*>(p); a.reset = a.cpu.halted = true; };     // the console starts again, once the frame is over
+    const Amiga off = m;
+    std::unique_ptr<Game> game = make(m, disc);
     if (mouse && !game->uses_mouse()) fprintf(stderr, "%s has no use for the mouse\n", name);
-    game->mouse = mouse && game->uses_mouse();
+    game->mouse = mouse = mouse && game->uses_mouse();
     if (verbose) { setvbuf(stdout, nullptr, _IONBF, 0); game->verbose(); }
     if (!game->boot(err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
     if (nvram.empty() && !frames && game->saves()) {
@@ -97,9 +106,28 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         quiet = 0;
         if (!m.eeprom.save_keeping(nvram) && !told) { told = true; fprintf(stderr, "cannot write %s\n", nvram.c_str()); }
     };
+    const Amiga::View view = game->view();
+    // between frames: true when there is no more to play
+    const auto over = [&] {
+        keep(false);
+        if (m.reset) {
+            const Eeprom memory = m.eeprom;
+            const uint64_t frame = m.frame, instructions = m.instructions;
+            game.reset();
+            m = off;
+            m.eeprom = memory;
+            m.frame = frame;
+            m.instructions = instructions;
+            game = make(m, disc);
+            if (verbose) { printf("[frame %llu] the console starts again\n", (unsigned long long)frame); game->verbose(); }
+            if (!game->boot(err)) { fprintf(stderr, "%s\n", err.c_str()); return true; }
+        }
+        game->mouse = mouse;
+        return game->ended();
+    };
     if (!frames) {
-        const int code = window_run(m, game->cd(), name, [&](const std::string& s) { game->paste(s); }, [&] { keep(false); return game->ended(); },
-                                    game->uses_mouse() ? &game->mouse : nullptr);
+        const int code = window_run(m, [&]() -> CdAudio& { return game->cd(); }, name, [&](const std::string& s) { game->paste(s); }, over,
+                                    game->uses_mouse() ? &mouse : nullptr, view);
         keep(true);
         return code;
     }
@@ -108,8 +136,9 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
 
     const auto t0 = std::chrono::steady_clock::now();
     bool alive = true;
-    while (alive && !game->ended() && m.frame < frames) {
+    while (alive && !over() && m.frame < frames) {
         if (!paste.empty() && m.frame == paste_at) game->paste(paste);
+        for (const Poke& p : pokes) if (p.frame == m.frame) for (int i = 0; i < 4; i++) m.ram[p.at + uint32_t(i)] = uint8_t(p.value >> (24 - i * 8));
         uint32_t held = 0;
         for (const Press& p : presses) {
             if (m.frame < p.from || m.frame >= p.to) continue;
@@ -121,16 +150,15 @@ int run_game(int argc, char** argv, const char* name, const std::function<std::u
         m.mouse_left = held & MOUSE_LEFT;
         m.mouse_right = held & MOUSE_RIGHT;
         alive = m.run_frame();
-        keep(false);
         if (!wav.empty()) sound.insert(sound.end(), m.paula.out.begin(), m.paula.out.end());
         if (snaps.count(m.frame) || (every && m.frame % every == 0)) {
-            std::vector<uint32_t> px(size_t(Amiga::VIEW_W) * Amiga::VIEW_H * 2);       // each line twice: square pixels
-            for (int y = 0; y < Amiga::VIEW_H * 2; y++)
-                memcpy(&px[size_t(y) * Amiga::VIEW_W], &m.fb[size_t(Amiga::VIEW_Y + y / 2) * Amiga::FB_W + Amiga::VIEW_X],
-                       Amiga::VIEW_W * sizeof(uint32_t));
+            std::vector<uint32_t> px(size_t(view.w) * size_t(view.h) * 2);       // each line twice: square pixels
+            for (int y = 0; y < view.h * 2; y++)
+                memcpy(&px[size_t(y) * size_t(view.w)], &m.fb[size_t(view.y + y / 2) * Amiga::FB_W + size_t(view.x)],
+                       size_t(view.w) * sizeof(uint32_t));
             char file[32];
             snprintf(file, sizeof file, "/f%05llu.png", (unsigned long long)m.frame);
-            if (!png_write(out + file, px.data(), Amiga::VIEW_W, Amiga::VIEW_H * 2, Amiga::VIEW_W)) { fprintf(stderr, "cannot write %s\n", (out + file).c_str()); return 1; }
+            if (!png_write(out + file, px.data(), view.w, view.h * 2, view.w)) { fprintf(stderr, "cannot write %s\n", (out + file).c_str()); return 1; }
         }
     }
     if (verbose) {
