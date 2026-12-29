@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
-enum { VERTB = 5, PORTS = 3, EXTER = 13 };
+enum { VERTB = 5, SOFT = 2, PORTS = 3, EXTER = 13 };
 static constexpr int INTENA = 0x09A, INTREQ = 0x09C, DMACON = 0x096;
 static constexpr uint32_t TABLE = 0x400, DATA = 0x300;       // each library: its jumps below the base, its fields above
 
@@ -113,7 +113,7 @@ void AmigaOs::start(uint32_t area, uint32_t stack, uint32_t entry) {
     m.poke(DMACON, 0x8200 | 0x0040);
     m.poke(INTENA, 0x7FFF);
     m.poke(INTREQ, 0x7FFF);
-    m.poke(INTENA, 0xC000 | 1 << PORTS | 1 << VERTB | 1 << EXTER);
+    m.poke(INTENA, 0xC000 | 1 << SOFT | 1 << PORTS | 1 << VERTB | 1 << EXTER);
 
     put16(stub + 0x30, 0x0A00);                  // the command line: a new line
     M68K& c = m.cpu;
@@ -152,7 +152,7 @@ void AmigaOs::next_server() {
     if (f.bit >= 0) {
         // a server that returns with Z clear has seen to it: the rest of the chain is not asked
         const bool chain = !handler[f.bit];
-        if (chain && f.next && !(c.sr & 4) && f.bit != VERTB) f.next = f.nodes.size();
+        if (chain && f.next && !(c.sr & 4) && f.bit != VERTB && f.bit != SOFT) f.next = f.nodes.size();
         if (f.next < f.nodes.size()) { call_node(f.nodes[f.next++]); return; }
         if (chain) m.poke(INTREQ, uint16_t(1 << f.bit));
         f.bit = -1;
@@ -163,6 +163,8 @@ void AmigaOs::next_server() {
         f.bit = b;
         f.next = 0;
         f.nodes.clear();
+        if (b >= 7 && b <= 10 && !voices[b - 7].queue.empty()) voice_again(b - 7);
+        if (b == VERTB && playing && !audio.track()) { const uint32_t r = playing; playing = 0; finish_io(r, 0); }
         if (b == VERTB && !disc_servers.empty() && audio.track()) {
             disc_time += 75;
             disc_frames += disc_time / 50;
@@ -177,6 +179,7 @@ void AmigaOs::next_server() {
                 for (int i = 0; i < 5; i++) if ((icr >> i & 1) && cia_handler[b == EXTER][i]) f.nodes.push_back(cia_handler[b == EXTER][i]);
             }
             for (const Server& s : servers[b]) f.nodes.push_back(s.node);
+            if (b == SOFT) f.nodes.swap(caused);
         }
         next_server();
         return;
@@ -274,6 +277,11 @@ void AmigaOs::exec_calls() {
         const uint32_t n = c.d[0];
         d0() = c.d[1] & 4 ? 0 : allocate(n);                 // no fast memory
         if (d0() && (c.d[1] & 0x10000)) std::fill(m.ram.begin() + d0(), m.ram.begin() + d0() + ((n + 7) & ~7u), uint8_t(0));
+        return true;
+    });
+    add(e, 180, "Cause", [this, &c] {            // a software interrupt: once, however often it is asked for before
+        if (std::find(caused.begin(), caused.end(), c.a[1]) == caused.end()) caused.push_back(c.a[1]);
+        m.poke(INTREQ, 0x8000 | 1 << SOFT);
         return true;
     });
     add(e, 204, "AllocAbs", [this, &c] {
@@ -391,33 +399,157 @@ void AmigaOs::exec_calls() {
     add(e, 444, "OpenDevice", [this, &c] {
         const std::string name = m.text(c.a[0]);
         if (name != "cd.device" && name != "input.device" && name != "audio.device" && name != "keyboard.device") { m.warn("there is no " + name); d0() = 0xFFFFFFFF; return true; }
-        const uint32_t base = stub + 0x100 + uint32_t(name[0]);                  // only told apart
-        devices[base] = name;
-        put32(c.a[1] + 0x14, base);
+        put32(c.a[1] + 0x14, device(name));
         put32(c.a[1] + 0x18, 0);
         m.ram[c.a[1] + 0x1F] = 0;
         if (name == "audio.device") channels(c.a[1]);
         d0() = 0;
         return true;
     });
-    add(e, 456, "DoIO", [this, &c] { do_io(c.a[1]); d0() = 0; return true; });
-    add(e, 462, "SendIO", [this, &c] { do_io(c.a[1]); return true; });
-    add(e, 468, "CheckIO", [this, &c] { d0() = c.a[1] == playing && audio.track() ? 0 : c.a[1]; return true; });
-    add(e, 474, "WaitIO", [this, &c] { if (c.a[1] == playing && audio.track()) return false; d0() = 0; return true; });
-    add(e, 480, "AbortIO", [this, &c] {
-        if (c.a[1] == playing) {
-            audio.stop();
-            playing = 0;
-            if (verbose) printf("[frame %llu] stop\n", (unsigned long long)m.frame);
-        }
-        d0() = 0;
+    // A request that is not over when the call returns is answered later, at its port.
+    add(e, 456, "DoIO", [this, &c] {
+        if (!now().waiting) { m.ram[c.a[1] + 0x1E] |= 1; begin_io(c.a[1]); }
+        if (!io_done(c.a[1])) return false;
+        d0() = uint32_t(int32_t(int8_t(m.ram[c.a[1] + 0x1F])));
         return true;
     });
+    add(e, 462, "SendIO", [this, &c] { m.ram[c.a[1] + 0x1E] &= 0xFE; begin_io(c.a[1]); return true; });
+    add(e, 468, "CheckIO", [this, &c] { d0() = io_done(c.a[1]) ? c.a[1] : 0; return true; });
+    add(e, 474, "WaitIO", [this, &c] {
+        const uint32_t r = c.a[1];
+        if (!io_done(r)) return false;
+        if (m.ram[r + 8] == 7 && m.long_at(r) && m.long_at(r + 4)) {           // off its port, if it is there
+            put32(m.long_at(r + 4), m.long_at(r));
+            put32(m.long_at(r) + 4, m.long_at(r + 4));
+            put32(r, 0);
+        }
+        d0() = uint32_t(int32_t(int8_t(m.ram[r + 0x1F])));
+        return true;
+    });
+    add(e, 480, "AbortIO", [this, &c] { abort_io(c.a[1]); d0() = 0; return true; });
     add(e, 624, "CopyMem", [this, &c] {
         const uint32_t n = c.d[0];
         if (c.a[0] + n <= Amiga::CHIP_SIZE && c.a[1] + n <= Amiga::CHIP_SIZE) memmove(&m.ram[c.a[1]], &m.ram[c.a[0]], n);
         return true;
     });
+}
+
+// ---- devices ----
+
+// A device is a library with two more functions, that programs in a hurry call by themselves.
+uint32_t AmigaOs::device(const std::string& name) {
+    for (const auto& d : devices) if (d.second == name) return d.first;
+    const uint32_t base = add_library(name);
+    devices[base] = name;
+    add(base, 30, "BeginIO", [this] { begin_io(m.cpu.a[1]); return true; });
+    add(base, 36, "AbortIO", [this] { abort_io(m.cpu.a[1]); d0() = 0; return true; });
+    return base;
+}
+
+void AmigaOs::begin_io(uint32_t r) {
+    m.ram[r + 8] = 5;                            // NT_MESSAGE: on its way
+    put32(r, 0);
+    pending.erase(r);
+    if (do_io(r) && pending.count(r)) {
+        m.ram[r + 0x1E] &= 0xFE;                 // it could not be done in a hurry: it will be answered
+        return;
+    }
+    finish_io(r, int8_t(m.ram[r + 0x1F]));
+}
+bool AmigaOs::io_done(uint32_t r) const { return !pending.count(r); }
+void AmigaOs::finish_io(uint32_t r, int error) {
+    pending.erase(r);
+    m.ram[r + 0x1F] = uint8_t(error);
+    m.ram[r + 8] = 7;                            // NT_REPLYMSG
+    if (m.ram[r + 0x1E] & 1) return;             // asked for in a hurry: no answer
+    if (const uint32_t p = m.long_at(r + 14); p && p < Amiga::CHIP_SIZE && m.long_at(p + 20)) put_message(p, r);
+}
+void AmigaOs::abort_io(uint32_t r) {
+    if (!pending.count(r)) return;
+    if (r == playing) {
+        audio.stop();
+        playing = 0;
+        if (verbose) printf("[frame %llu] stop\n", (unsigned long long)m.frame);
+    }
+    for (int n = 0; n < 4; n++) {
+        auto& q = voices[n].queue;
+        const auto at = std::find(q.begin(), q.end(), r);
+        if (at == q.end()) continue;
+        const bool first = at == q.begin();
+        q.erase(at);
+        if (first) { m.poke(DMACON, uint16_t(1 << n)); if (!q.empty()) voice_start(n); }
+    }
+    finish_io(r, -2);                            // IOERR_ABORTED
+}
+
+// audio.device's writes: a queue for each channel.  Paula asks for an interrupt each time she starts a sound over,
+// and by then the next one's address and length must already be in her registers.
+void AmigaOs::voice_load(int n, uint32_t r) {
+    const int at = 0xA0 + n * 16;
+    m.poke(at, get16(r + 0x22));
+    m.poke(at + 2, get16(r + 0x24));
+    m.poke(at + 4, uint16_t(m.long_at(r + 0x26) / 2));
+}
+void AmigaOs::voice_level(int n, uint32_t r) {
+    if (!(m.ram[r + 0x1E] & 0x10)) return;       // ADIOF_PERVOL
+    m.poke(0xA6 + n * 16, get16(r + 0x2A));
+    m.poke(0xA8 + n * 16, get16(r + 0x2C));
+}
+void AmigaOs::voice_start(int n) {
+    const uint32_t r = voices[n].queue.front();
+    voices[n].count = 0;
+    voice_load(n, r);
+    voice_level(n, r);
+    m.poke(INTREQ, uint16_t(0x80 << n));
+    m.poke(INTENA, uint16_t(0x8000 | 0x80 << n));
+    m.poke(DMACON, uint16_t(0x8200 | 1 << n));
+}
+void AmigaOs::voice_again(int n) {
+    Voice& v = voices[n];
+    if (v.queue.empty()) return;
+    const uint32_t r = v.queue.front(), cycles = get16(r + 0x2E);
+    v.count++;
+    if (cycles && v.count > cycles) {
+        v.queue.pop_front();
+        if (v.queue.empty()) m.poke(DMACON, uint16_t(1 << n));
+        else { v.count = 1; voice_level(n, v.queue.front()); }
+        finish_io(r, 0);
+        if (v.queue.empty()) return;
+    }
+    voice_next(n);
+}
+void AmigaOs::voice_next(int n) {                // in the last cycle of one: the one after it
+    Voice& v = voices[n];
+    const uint32_t cycles = v.queue.empty() ? 0 : get16(v.queue.front() + 0x2E);
+    if (cycles && v.count == cycles && v.queue.size() > 1) voice_load(n, v.queue[1]);
+}
+bool AmigaOs::audio_io(uint32_t r, int command) {
+    if (trace) printf("[frame %llu]   audio %06X: command %d, channels %X, flags %02X, from %06X, %u bytes, period %u, volume %u, cycles %u\n", (unsigned long long)m.frame, r, command, m.ram[r + 0x1B],
+                      m.ram[r + 0x1E], m.long_at(r + 0x22), m.long_at(r + 0x26), get16(r + 0x2A), get16(r + 0x2C), get16(r + 0x2E));
+    const int channel = m.ram[r + 0x1B] & 15;    // io_Unit: a bit for each
+    if (command == 32) { channels(r); return true; }         // ADCMD_ALLOCATE
+    if (command == 9 || command == 10 || command == 13 || command == 5 || command == 4) return true;       // there is nobody to share with
+    for (int n = 0; n < 4; n++) {
+        if (!(channel >> n & 1)) continue;
+        Voice& v = voices[n];
+        switch (command) {
+        case 3:                                  // CMD_WRITE
+            v.queue.push_back(r);
+            pending.insert(r);
+            if (const uint32_t w = m.ram[r + 0x1E] & 0x40 ? m.long_at(r + 0x30 + 14) : 0) put_message(w, r + 0x30);
+            if (v.queue.size() == 1) voice_start(n); else voice_next(n);
+            return true;                         // a sound has one channel
+        case 2: put32(r + 0x22, v.queue.empty() ? 0 : v.queue.front()); return true;             // CMD_READ: the one being played
+        case 12: voice_level(n, (m.ram[r + 0x1E] |= 0x10, r)); break;          // ADCMD_PERVOL
+        case 11: if (!v.queue.empty()) abort_io(v.queue.front()); break;       // ADCMD_FINISH
+        case 1: case 8: while (!v.queue.empty()) abort_io(v.queue.back()); break;                          // CMD_RESET, CMD_FLUSH
+        case 6: m.poke(DMACON, uint16_t(1 << n)); break;                       // CMD_STOP, CMD_START
+        case 7: if (!v.queue.empty()) voice_start(n); break;
+        case 14: break;                          // ADCMD_WAITCYCLE: a little early
+        default: return false;
+        }
+    }
+    return true;
 }
 
 // Audio channels asked for, by a list of the combinations that would do: the first, as nobody else has any.
@@ -442,7 +574,7 @@ bool AmigaOs::do_io(uint32_t r) {
         }
         case 37:                                 // CD_PLAYTRACK
             if (verbose) printf("[frame %llu] play track %u\n", (unsigned long long)m.frame, offset);
-            if (audio.play(int(offset), int(length))) playing = r; else m.ram[r + 0x1F] = 0xEC;
+            if (audio.play(int(offset), int(length))) { playing = r; pending.insert(r); } else m.ram[r + 0x1F] = 0xEC;
             return true;
         case 34: case 35: {                      // the table of contents, in minutes, seconds and frames, or in sectors
             const auto position = [&](uint32_t lba) { return command == 35 ? lba : (lba + 150) / 4500 << 16 | (lba + 150) / 75 % 60 << 8 | (lba + 150) % 75; };
@@ -460,7 +592,7 @@ bool AmigaOs::do_io(uint32_t r) {
         case 40: audio.pause(length != 0); return true;      // CD_PAUSE
         case 41: return true;                    // CD_SEARCH: at the normal speed again
         case 33: return true;                    // CD_CONFIG
-        case 45: disc_servers.push_back(data); return true;  // CD_ADDFRAMEINT: one at each of the disc's frames
+        case 45: disc_servers.push_back(data); pending.insert(r); return true;  // CD_ADDFRAMEINT: one at each of the disc's frames
         case 46: disc_servers.erase(std::remove(disc_servers.begin(), disc_servers.end(), data), disc_servers.end()); return true;
         case 44: return true;                    // CD_ATTENUATE
         default: break;
@@ -469,8 +601,7 @@ bool AmigaOs::do_io(uint32_t r) {
     else if (name == "keyboard.device") {
         if (command == 10) std::fill_n(m.ram.begin() + data, std::min(length, 16u), uint8_t(0));             // no key is down
         if (command >= 10 && command <= 13) return true;
-    } else if (name == "audio.device" && command == 32) { channels(r); return true; }
-    else if (name == "audio.device" && command >= 9) return true;                        // the channels are the program's
+    } else if (name == "audio.device") { if (audio_io(r, command)) return true; }
     m.warn((name.empty() ? "a device not opened" : name) + ": command " + std::to_string(command) + " is not implemented");
     m.ram[r + 0x1F] = 0xFD;
     return false;

@@ -41,6 +41,16 @@ bool Disc::open(const std::string& cue, std::string& err) {
         sscanf(s.c_str(), "%d:%d:%d", &m, &sec, &fr);
         return uint32_t((m * 60 + sec) * 75 + fr);
     };
+    const std::string extension = upper(fs::path(cue).extension().string());
+    if (extension == ".ISO") {                   // no cue sheet: one track, of data
+        Track t;
+        t.number = 1;
+        t.file = cue;
+        t.sector_size = 2048;
+        tracks.push_back(t);
+        index.push_back(0);
+        pregap.push_back(0);
+    } else
     while (std::getline(f, line)) {
         const size_t b = line.find_first_not_of(" \t");
         if (b == std::string::npos) continue;

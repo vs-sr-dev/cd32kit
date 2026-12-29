@@ -192,7 +192,7 @@ void AmigaOs::display_calls() {
         d0() = c.a[0];
         return true;
     });
-    nothing(i, {{60, "ClearPointer"}, {78, "CloseWorkBench"}, {210, "OpenWorkBench"}, {264, "SetMenuStrip"}, {270, "SetPointer"}});
+    nothing(i, {{60, "ClearPointer"}, {78, "CloseWorkBench"}, {210, "OpenWorkBench"}, {264, "SetMenuStrip"}, {414, "LockIBase"}, {420, "UnlockIBase"}, {270, "SetPointer"}});
 }
 
 // the copper list of the screen in front

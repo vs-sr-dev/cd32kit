@@ -2,8 +2,10 @@
 // chains of interrupt servers, files from the disc, the CD's music, the program's tasks.
 // What is not there is reported once on stderr, by its library and offset.
 #pragma once
+#include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include "amiga.h"
@@ -100,6 +102,7 @@ private:
     struct Server { uint32_t node; int priority; };
     std::vector<Server> servers[14];
     uint32_t handler[14] = {}, cia_handler[2][5] = {};
+    std::vector<uint32_t> caused;                // software interrupts still to be served
     struct Frame { uint32_t reg[6]; uint16_t todo; std::vector<uint32_t> nodes; size_t next; int bit; };
     std::vector<Frame> frames;                   // the interrupts being served, the innermost last
     void interrupted(int level);
@@ -115,6 +118,19 @@ private:
     uint32_t playing = 0;                        // the request a track is playing for
     bool do_io(uint32_t request);
     void channels(uint32_t request);
+    uint32_t device(const std::string& name);
+    std::set<uint32_t> pending;                  // requests not answered yet
+    void begin_io(uint32_t request);
+    void finish_io(uint32_t request, int error);
+    void abort_io(uint32_t request);
+    bool io_done(uint32_t request) const;
+    struct Voice { std::deque<uint32_t> queue; uint32_t count = 0; } voices[4];         // audio.device's
+    bool audio_io(uint32_t request, int command);
+    void voice_load(int n, uint32_t request);
+    void voice_level(int n, uint32_t request);
+    void voice_start(int n);
+    void voice_again(int n);
+    void voice_next(int n);
     std::vector<uint32_t> disc_servers;          // called 75 times a second while the disc is read
     int disc_frames = 0, disc_time = 0;
 };
